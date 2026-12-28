@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Fun Game — Jump & Survive!</title>
+<style>
+  :root { --ink:#26345c; --pink:#ff6fae; --blue:#66c9ff; --yellow:#ffd76a; }
+  * { box-sizing:border-box }
+  body {
+    margin:0; min-height:100vh; display:grid; place-items:center; padding:20px;
+    font-family: "Trebuchet MS", system-ui, sans-serif; color:var(--ink);
+    background:linear-gradient(135deg,#b7efff 0%,#e8d9ff 48%,#ffe0ec 100%);
+  }
+  .game-shell { width:min(920px,100%); }
+  header { display:flex; justify-content:space-between; align-items:center; gap:12px; margin:0 4px 12px; flex-wrap:wrap; }
+  h1 { margin:0; font-size:clamp(2rem,5vw,3rem); letter-spacing:-1.5px; color:#384b91; text-shadow:2px 3px 0 #fff; }
+  .tagline { margin:3px 0 0; color:#58658f; font-weight:700; }
+  .stats { display:flex; gap:10px; }
+  .stat { min-width:94px; text-align:center; padding:9px 14px; border:2px solid #fff; border-radius:16px; background:#ffffffb8; box-shadow:0 5px 0 #8d9bd333; }
+  .stat small { display:block; font-size:.7rem; font-weight:900; letter-spacing:1px; color:#7480a7; }
+  .stat strong { font-size:1.35rem; }
+  .stage-wrap { position:relative; border:5px solid white; border-radius:26px; overflow:hidden; box-shadow:0 14px 0 #7584b52b,0 22px 50px #52628a30; background:#8fe4f3; }
+  canvas { display:block; width:100%; height:auto; aspect-ratio: 900 / 430; }
+  .overlay { position:absolute; inset:0; display:grid; place-items:center; padding:20px; background:#28365b44; text-align:center; }
+  .panel { max-width:440px; padding:24px 28px; border:4px solid white; border-radius:24px; background:#fffefaed; box-shadow:0 8px 0 #6778a044; }
+  .panel h2 { margin:0 0 7px; font-size:clamp(1.6rem,4vw,2.2rem); color:#f05c9c; }
+  .panel p { margin:6px 0 16px; line-height:1.45; color:#59648c; font-weight:700; }
+  button { border:0; border-radius:999px; padding:12px 24px; font:900 1rem inherit; font-family:inherit; cursor:pointer; color:#fff; background:linear-gradient(180deg,#ff83b8,#f05299); box-shadow:0 5px 0 #c43e7c; transition:transform .12s,filter .12s; }
+  button:hover { filter:brightness(1.05); transform:translateY(-2px) }
+  button:active { transform:translateY(3px); box-shadow:0 2px 0 #c43e7c }
+  .controls { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin:14px 4px 0; color:#59648c; font-weight:700; }
+  .control-buttons { display:flex; gap:9px; }
+  .control-buttons button { padding:9px 16px; font-size:.9rem; }
+  .secondary { background:linear-gradient(180deg,#7bcfff,#419ee8); box-shadow:0 4px 0 #2875b8; }
+  .hint { font-size:.88rem; }
+  @media(max-width:560px) { header { align-items:flex-start } .stats { width:100% } .stat { flex:1 } .controls { align-items:flex-start } }
+</style>
+</head>
+<body>
+<main class="game-shell">
+  <header>
+    <div><h1>🎈 Fun Game</h1><p class="tagline">Hop, dodge, and keep the good vibes going!</p></div>
+    <div class="stats">
+      <div class="stat"><small>SCORE</small><strong id="score">0</strong></div>
+      <div class="stat"><small>BEST</small><strong id="best">0</strong></div>
+    </div>
+  </header>
+
+  <section class="stage-wrap" aria-label="Fun Game play area">
+    <canvas id="game" width="900" height="430"></canvas>
+    <div class="overlay" id="overlay">
+      <div class="panel">
+        <h2 id="panel-title">Ready, bouncy buddy?</h2>
+        <p id="panel-copy">Jump over the silly obstacles and survive as long as you can. The game gets faster the longer you last!</p>
+        <button id="start-btn">Let's play! ▶</button>
+      </div>
+    </div>
+  </section>
+
+  <div class="controls">
+    <div class="hint">⌨️ Press <b>SPACE</b> / <b>↑</b> or tap the game to jump.</div>
+    <div class="control-buttons">
+      <button class="secondary" id="sound-btn" aria-pressed="true">🔊 Sound on</button>
+      <button id="retry-btn">↻ Retry</button>
+    </div>
+  </div>
+</main>
+
+<script>
+(() => {
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const $ = id => document.getElementById(id);
+  const scoreEl = $('score'), bestEl = $('best'), overlay = $('overlay');
+  const W = canvas.width, H = canvas.height, groundY = 350;
+  function loadBest() {
+    try { return Number(window.localStorage.getItem('funGameBest') || 0); }
+    catch (e) { return 0; }
+  }
+  function saveBest(value) {
+    try { window.localStorage.setItem('funGameBest', String(value)); }
+    catch (e) { /* Storage is unavailable in some preview/sandbox modes. */ }
+  }
+  let running = false, ended = false, score = 0, best = loadBest();
+  let speed = 5, frame = 0, spawnIn = 75, obstacles = [], particles = [];
+  let soundOn = true, audioCtx = null, lastTime = 0;
+  const player = { x:135, y:groundY-58, w:54, h:58, vy:0, onGround:true, squash:0 };
+  bestEl.textContent = best;
+
+  function sound(freq=440, duration=.11, type='sine', volume=.045, slide=0) {
+    if (!soundOn) return;
+    try {
+      audioCtx ||= new (window.AudioContext || window.webkitAudioContext)();
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+      const osc = audioCtx.createOscillator(), gain = audioCtx.createGain();
+      osc.type = type; osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+      if (slide) osc.frequency.exponentialRampToValueAtTime(Math.max(50,freq+slide), audioCtx.currentTime+duration);
+      gain.gain.setValueAtTime(volume, audioCtx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(.001, audioCtx.currentTime+duration);
+      osc.connect(gain); gain.connect(audioCtx.destination);
+      osc.start(); osc.stop(audioCtx.currentTime+duration);
+    } catch(e) {}
+  }
+  function jump() {
+    if (!running || !player.onGround) return;
+    player.vy = -14.8; player.onGround = false; player.squash = 1;
+    sound(520,.13,'triangle',.055,520);
+    for(let i=0;i<7;i++) particles.push({x:player.x+24,y:groundY-4,vx:(Math.random()-.5)*3,vy:-Math.random()*3-1,life:22,color:'#fff1a8'});
+  }
+  function start() {
+    score=0; speed=5; frame=0; spawnIn=65; obstacles=[]; particles=[];
+    player.y=groundY-player.h; player.vy=0; player.onGround=true; player.squash=0;
+    running=true; ended=false; overlay.style.display='none'; scoreEl.textContent='0';
+    sound(420,.1,'sine',.04,250);
+  }
+  function gameOver() {
+    if (!running) return;
+    running=false; ended=true; sound(170,.28,'sawtooth',.05,-90); sound(110,.35,'triangle',.035,-40);
+    const finalScore=Math.floor(score);
+    if(finalScore>best){best=finalScore;saveBest(best);bestEl.textContent=best;}
+    $('panel-title').textContent='Bonk! Nice try! 💫';
+    $('panel-copy').textContent=`You scored ${finalScore}. Your best is ${best}. Ready for another bouncy round?`;
+    $('start-btn').textContent='Play again! ↻'; overlay.style.display='grid';
+  }
+  function addObstacle() {
+    const tall=Math.random()<.35;
+    const w=tall?34:42, h=tall?68:38;
+    obstacles.push({x:W+20,w,h,y:groundY-h,color:['#ff8b6e','#a987ed','#ffca58'][Math.floor(Math.random()*3)],kind:tall?'🌵':'🍄'});
+  }
+  function roundedRect(x,y,w,h,r,fill) {
+    ctx.fillStyle=fill; ctx.beginPath(); ctx.roundRect(x,y,w,h,r); ctx.fill();
+  }
+  function cloud(x,y,s=1) {
+    ctx.fillStyle='#ffffffb8'; ctx.beginPath();
+    ctx.arc(x,y,18*s,0,Math.PI*2);ctx.arc(x+20*s,y-10*s,23*s,0,Math.PI*2);ctx.arc(x+43*s,y,17*s,0,Math.PI*2);ctx.fill();
+  }
+  function drawBackground() {
+    const sky=ctx.createLinearGradient(0,0,0,H); sky.addColorStop(0,'#83dfff');sky.addColorStop(1,'#d4f8e9');ctx.fillStyle=sky;ctx.fillRect(0,0,W,H);
+    // Far hills drift slowly; near hills drift faster for a parallax effect.
+    for(let i=0;i<5;i++){
+      let x=((i*245-(frame*.35)%1225)+1225)%1225-100;
+      ctx.fillStyle=i%2?'#a9e9c7':'#b8efbd';ctx.beginPath();ctx.ellipse(x,315,180,92,0,Math.PI,Math.PI*2);ctx.fill();
+    }
+    for(let i=0;i<4;i++){let x=((i*300-(frame*.75)%1200)+1200)%1200-100;cloud(x+20,75+(i%2)*60,.8+(i%2)*.2);}
+    for(let i=0;i<9;i++){
+      let x=((i*130-(frame*1.5)%1170)+1170)%1170;
+      ctx.fillStyle='#6fcea2';ctx.beginPath();ctx.arc(x,groundY-12,12,Math.PI,0);ctx.fill();
+      ctx.fillRect(x-2,groundY-12,4,12);
+    }
+    ctx.fillStyle='#75d69b';ctx.fillRect(0,groundY,W,H-groundY);
+    ctx.fillStyle='#54bd83';ctx.fillRect(0,groundY,W,9);
+    for(let i=0;i<30;i++){let x=((i*43-(frame*speed*.8)%1290)+1290)%1290;ctx.fillStyle='#d5f6a5';ctx.fillRect(x,groundY+25+(i%3)*19,13,4);}
+  }
+  function drawPlayer() {
+    const squash=player.squash;
+    ctx.save();ctx.translate(player.x+player.w/2,player.y+player.h/2);
+    ctx.scale(1+squash*.13,1-squash*.13);
+    // Tiny shadow
+    ctx.fillStyle='#387e6950';ctx.beginPath();ctx.ellipse(0,player.onGround?33:43,25,6,0,0,Math.PI*2);ctx.fill();
+    // Body
+    roundedRect(-25,-27,50,54,19,'#ff78ae');
+    // ears / tuft
+    ctx.fillStyle='#ff78ae';ctx.beginPath();ctx.moveTo(-15,-22);ctx.quadraticCurveTo(-26,-47,-5,-34);ctx.quadraticCurveTo(2,-49,9,-29);ctx.fill();
+    // cheeks and face
+    ctx.fillStyle='#ffb4cf';ctx.beginPath();ctx.arc(-14,5,6,0,Math.PI*2);ctx.arc(14,5,6,0,Math.PI*2);ctx.fill();
+    ctx.fillStyle='#28345b';ctx.beginPath();ctx.arc(-9,-5,3.5,0,Math.PI*2);ctx.arc(9,-5,3.5,0,Math.PI*2);ctx.fill();
+    ctx.strokeStyle='#28345b';ctx.lineWidth=2.5;ctx.beginPath();ctx.arc(0,1,6,.15,Math.PI-.15);ctx.stroke();
+    // feet
+    ctx.fillStyle='#ffcf6b';ctx.beginPath();ctx.ellipse(-13,26,10,5,0,0,Math.PI*2);ctx.ellipse(13,26,10,5,0,0,Math.PI*2);ctx.fill();
+    ctx.restore(); player.squash=Math.max(0,squash-.12);
+  }
+  function drawObstacles(){
+    obstacles.forEach(o=>{
+      roundedRect(o.x,o.y,o.w,o.h,12,o.color);
+      ctx.font='28px serif';ctx.textAlign='center';ctx.fillText(o.kind,o.x+o.w/2,o.y+o.h*.72);
+      ctx.fillStyle='#ffffff80';ctx.beginPath();ctx.arc(o.x+10,o.y+9,4,0,Math.PI*2);ctx.fill();
+    });
+  }
+  function update(dt) {
+    if(!running)return;
+    frame+=dt; score+=dt*.12; speed=Math.min(13,5+score/115);
+    scoreEl.textContent=Math.floor(score);
+    player.vy+=.72*dt;player.y+=player.vy*dt;
+    if(player.y>=groundY-player.h){player.y=groundY-player.h;player.vy=0;if(!player.onGround){player.onGround=true;player.squash=.7;sound(180,.05,'sine',.018,50);}}
+    spawnIn-=dt;
+    if(spawnIn<=0){addObstacle();spawnIn=Math.max(43,95-Math.random()*25-score*.12);}
+    obstacles.forEach(o=>o.x-=speed*dt);
+    obstacles=obstacles.filter(o=>o.x+o.w>-20);
+    const px=player.x+9, py=player.y+8, pw=player.w-18, ph=player.h-12;
+    for(const o of obstacles){
+      if(px<o.x+o.w-5 && px+pw>o.x+5 && py<o.y+o.h-4 && py+ph>o.y+5){gameOver();break;}
+    }
+    particles.forEach(p=>{p.x+=p.vx*dt;p.y+=p.vy*dt;p.vy+=.12*dt;p.life-=dt;});
+    particles=particles.filter(p=>p.life>0);
+  }
+  function draw(){
+    drawBackground();
+    particles.forEach(p=>{ctx.globalAlpha=Math.max(0,p.life/22);ctx.fillStyle=p.color;ctx.beginPath();ctx.arc(p.x,p.y,3,0,Math.PI*2);ctx.fill();});ctx.globalAlpha=1;
+    drawObstacles();drawPlayer();
+    if(running){
+      ctx.fillStyle='#ffffffcc';ctx.font='bold 17px Trebuchet MS';ctx.textAlign='left';ctx.fillText('Keep hopping! ✨',22,32);
+    }
+  }
+  function loop(now){
+    const dt=Math.min(2,(now-lastTime)/16.67||1);lastTime=now;
+    update(dt);draw();requestAnimationFrame(loop);
+  }
+  $('start-btn').addEventListener('click',start);
+  $('retry-btn').addEventListener('click',start);
+  $('sound-btn').addEventListener('click',()=>{
+    soundOn=!soundOn;$('sound-btn').textContent=soundOn?'🔊 Sound on':'🔇 Sound off';
+    $('sound-btn').setAttribute('aria-pressed',String(soundOn));if(soundOn)sound(600,.1);
+  });
+  canvas.addEventListener('pointerdown',jump);
+  window.addEventListener('keydown',e=>{
+    if(e.code==='Space'||e.code==='ArrowUp'){e.preventDefault();if(!running&&overlay.style.display!=='none')start();else jump();}
+  });
+  draw();requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
